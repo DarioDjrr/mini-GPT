@@ -137,8 +137,8 @@ class Block(nn.Module):
         #Self note: We put sum the Xs because the first blocks gradients 
         # will be very small so they wont train efficiently. Adding the sum adds a 1 to the
         #gradient so it moves faster
-        out = xInput + self.mulHeads(self.ln1(xInput))
-        out = out + self.ff(self.ln2(out))
+        out = xInput + self.mulHeads(self.ln1(xInput))#We pass the input normalized before each part of the block(Broken phone metaphore)
+        out = out + self.ff(self.ln2(out))#Here too
         return out
 
 #Gpt model
