@@ -17,15 +17,17 @@ fin = text.find("*** END OF")
 text = text[inicio:fin] #Cut the file to the actual text
 
 #hiperparameters
-batch_size = 32
-block_size = 8
+batch_size = 64
+block_size = 256
 max_iterations = 5000
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
-learning_rate = 1e-3
-estimate_loss_iterations = 300
+learning_rate = 3e-4
+estimate_loss_iterations = 200
 eval_interval = 1000
-char_embedding_dimensions = 32
-num_heads = 4
+char_embedding_dimensions = 384
+num_heads = 6
+n_blocks = 6
+dropout = 0.02
 
 
 #Map characters to integers and viceversa
@@ -77,6 +79,7 @@ class Head(nn.Module):
         self.query = nn.Linear(char_embedding_dimensions, head_size, bias=False) #Same as key
         self.value = nn.Linear(char_embedding_dimensions, head_size, bias=False) #Same as key
         self.register_buffer('tril', torch.tril(torch.ones(block_size, block_size))) #Triangular matrix to later substitute the 0s with -inf
+        self.dropout = nn.Dropout(dropout)
 
     def forward(self, x):
         B, T, C = x.shape
@@ -86,17 +89,57 @@ class Head(nn.Module):
         wei = q @ k.transpose(-2, -1) * C**-0.5 #(B, T, T)
         wei = wei.masked_fill(self.tril[:T, :T] == 0, float('-inf')) #Substitute 0s with -inf
         wei = F.softmax(wei, dim=-1) #Make the probabilities along the last dimension
+        wei = self.dropout(wei)
         out = wei @ v #(B, T, C)
         return out
+
 
 class MultiHead(nn.Module):
     def __init__(self, num_heads, head_size):
         super().__init__()
         self.heads = nn.ModuleList([Head(head_size) for _ in range(num_heads)]) #Create multiple heads and put them in a list
+        self.proj_layer = nn.Linear(char_embedding_dimensions, char_embedding_dimensions) #We add this layer to mix the information each head learned
+        self.dropout = nn.Dropout(dropout)
 
-    def forward(self, x):
-        return torch.cat([head(x) for head in self.heads], dim=-1) #Concatenate the lists to make the entire vector
+    def forward(self, xInput):
+        xInput = torch.cat([head(xInput) for head in self.heads], dim=-1) #Concatenate the lists to make the entire vector
+        return self.dropout(self.proj_layer(xInput))
 
+
+class FeedForward(nn.Module):
+    def __init__(self, ced): #ced is character embedding dimensions
+        super().__init__()
+        #Simple layer
+        self.feed_forward = nn.Sequential(
+            nn.Linear(ced, 4 * ced),
+            nn.ReLU(),
+            nn.Linear(4 * ced, ced),#We add this layer because the Xs of the deactivated neurons wont change(Unnecesary limitation)(Projection)
+            nn.Dropout(dropout)
+        )
+        
+
+    def forward(self, xInput):
+        return self.feed_forward(xInput)
+
+
+class Block(nn.Module):
+    def __init__(self, ced, num_heads):
+        super().__init__()
+        #Initialize block parts
+        self.mulHeads = MultiHead(num_heads, ced//num_heads) 
+        self.ff = FeedForward(ced)
+        #Two Layer Norms, one before sa heads and one before feed forward
+        self.ln1 = nn.LayerNorm(ced) #Layer normalization that works upon each token embedding
+        self.ln2 = nn.LayerNorm(ced) #Same
+
+    def forward(self, xInput):
+        #Run the block
+        #Self note: We put sum the Xs because the first blocks gradients 
+        # will be very small so they wont train efficiently. Adding the sum adds a 1 to the
+        #gradient so it moves faster
+        out = xInput + self.mulHeads(self.ln1(xInput))
+        out = out + self.ff(self.ln2(xInput))
+        return out
 
 #Bigram model(No context whatsoever, it only looks to the current character)
 class BigramLanguageModel(nn.Module):
@@ -105,16 +148,19 @@ class BigramLanguageModel(nn.Module):
         super().__init__()
         self.token_embeddings = nn.Embedding(alphabet_size, char_embedding_dimensions) #(nInputs, sizeInputs, alphabet_size) selfNote: for each index it substitutes the index with the corresponding row of the embedding
         self.position_embeddings = nn.Embedding(block_size, char_embedding_dimensions) #Embeddings for positions
-        self.lm_head = nn.Linear(char_embedding_dimensions, alphabet_size) #Layer to obtain the logits
-        self.sa_MultiHeads = MultiHead(num_heads, char_embedding_dimensions//num_heads) #Self attention heads
+        self.logits_head = nn.Linear(char_embedding_dimensions, alphabet_size) #Layer to obtain the logits
+        #Create blocks instead of a single block separated
+        self.blocks = nn.Sequential(*[Block(char_embedding_dimensions, num_heads=4) for _ in range(n_blocks)])
+        self.layer_norm = nn.LayerNorm(char_embedding_dimensions)
 
     def forward(self, x, y=None):
         B, T = x.shape
         tok_embeddings = self.token_embeddings(x) #retrieve embedding of each character (B, T, char_embedding_dimension)
         pos_embeddings = self.position_embeddings(torch.arange(T, device = device)) #Retrieve position embeddings
         newX = tok_embeddings + pos_embeddings
-        newX = self.sa_MultiHeads(newX) #Obtain the values with the attention
-        logits = self.lm_head(newX) #We pass through the layer to obtain the logits (B, T, alphabet_size)
+        newX = self.blocks(newX)
+        newX = self.layer_norm(newX)
+        logits = self.logits_head(newX) #We pass through the layer to obtain the logits (B, T, alphabet_size)
         if y == None:
             loss = None
         else:
@@ -128,8 +174,8 @@ class BigramLanguageModel(nn.Module):
         for _ in range(max_tokens):
             cut_x = x[:, -block_size:] #Keep only the last block_size characters
             logits, loss = self(cut_x) #Get the logits
-            logits = logits[:,-1,:] #Take the embeddings of the last characters of each batch
-            probs = F.softmax(logits, dim=1) #Normalize them
+            logits = logits[:,-1,:] #Take the logits of the last characters of each batch
+            probs = F.softmax(logits, dim=1) #Softmax to get probs
             next_token = torch.multinomial(probs, num_samples=1) #Choose one character
             x = torch.cat((x, next_token), dim=1) #Append it to our inputs
         return x
@@ -153,11 +199,11 @@ for i in range(max_iterations):
 
 
 #Example: the model continues a given text
-prompt = "En un lugar de la Mancha"
+prompt = ""
 example = torch.tensor([encode(prompt)], dtype=torch.long, device=device) #(1, T) a batch with a single example
 
 with torch.no_grad(): #We are not training, so no gradients needed
-    generated = m.generate(example, max_tokens=3000)
+    generated = m.generate(example, max_tokens=500)
 
 print(decode(generated[0].tolist()))
 
