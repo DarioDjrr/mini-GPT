@@ -27,7 +27,7 @@ eval_interval = 1000
 char_embedding_dimensions = 384
 num_heads = 6
 n_blocks = 6
-dropout = 0.02
+dropout = 0.2
 
 
 #Map characters to integers and viceversa
@@ -86,7 +86,7 @@ class Head(nn.Module):
         k = self.key(x)
         q = self.query(x)
         v = self.value(x)
-        wei = q @ k.transpose(-2, -1) * C**-0.5 #(B, T, T)
+        wei = q @ k.transpose(-2, -1) * k.shape[-1]**-0.5 #(B, T, T)
         wei = wei.masked_fill(self.tril[:T, :T] == 0, float('-inf')) #Substitute 0s with -inf
         wei = F.softmax(wei, dim=-1) #Make the probabilities along the last dimension
         wei = self.dropout(wei)
@@ -138,7 +138,7 @@ class Block(nn.Module):
         # will be very small so they wont train efficiently. Adding the sum adds a 1 to the
         #gradient so it moves faster
         out = xInput + self.mulHeads(self.ln1(xInput))
-        out = out + self.ff(self.ln2(xInput))
+        out = out + self.ff(self.ln2(out))
         return out
 
 #Bigram model(No context whatsoever, it only looks to the current character)
@@ -150,7 +150,7 @@ class BigramLanguageModel(nn.Module):
         self.position_embeddings = nn.Embedding(block_size, char_embedding_dimensions) #Embeddings for positions
         self.logits_head = nn.Linear(char_embedding_dimensions, alphabet_size) #Layer to obtain the logits
         #Create blocks instead of a single block separated
-        self.blocks = nn.Sequential(*[Block(char_embedding_dimensions, num_heads=4) for _ in range(n_blocks)])
+        self.blocks = nn.Sequential(*[Block(char_embedding_dimensions, num_heads=num_heads) for _ in range(n_blocks)])
         self.layer_norm = nn.LayerNorm(char_embedding_dimensions)
 
     def forward(self, x, y=None):
