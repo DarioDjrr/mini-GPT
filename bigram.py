@@ -199,11 +199,11 @@ for i in range(max_iterations):
 
 
 #Example: the model continues a given text
-prompt = ""
+prompt = " "
 example = torch.tensor([encode(prompt)], dtype=torch.long, device=device) #(1, T) a batch with a single example
 
-with torch.no_grad(): #We are not training, so no gradients needed
-    generated = m.generate(example, max_tokens=500)
+with torch.no_grad(): #We are not training
+    generated = m.generate(example, max_tokens=3000)
 
 print(decode(generated[0].tolist()))
 
