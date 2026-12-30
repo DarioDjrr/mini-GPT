@@ -141,8 +141,8 @@ class Block(nn.Module):
         out = out + self.ff(self.ln2(out))
         return out
 
-#Bigram model(No context whatsoever, it only looks to the current character)
-class BigramLanguageModel(nn.Module):
+#Gpt model
+class miniGPT(nn.Module):
 
     def __init__(self):
         super().__init__()
@@ -181,7 +181,7 @@ class BigramLanguageModel(nn.Module):
         return x
 
 #Create the model and optimizer
-m = BigramLanguageModel()
+m = miniGPT()
 m = m.to(device)
 optimizer = torch.optim.AdamW(m.parameters(), lr=learning_rate)
 #loop to train
